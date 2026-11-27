@@ -34,12 +34,16 @@ export async function handleMortgageEvent(
     case 'repaid': {
       const loanId = BigInt(topics[0]);
       const [, repayment] = data;
+      const existing = await prisma.loan.findUnique({ where: { id: loanId } });
+      const paid = BigInt(repayment);
+      const remaining = existing && existing.amount > paid ? existing.amount - paid : 0n;
+      const status = remaining === 0n ? 'Repaid' : 'Active';
       await prisma.loan.update({
         where: { id: loanId },
         data: {
-          amount: { decrement: BigInt(repayment) },
+          amount: remaining,
           lastRepaymentAt: BigInt(Math.floor(Date.now() / 1000)),
-          status: 'Repaid',
+          status,
         },
       });
       break;
@@ -52,7 +56,15 @@ export async function handleMortgageEvent(
       });
       break;
     }
-    case 'liquidity_deposited': {
+    case 'liquidity_deposited':
+    case 'liquidity_withdrawn': {
+      break;
+    }
+    case 'risk_params_updated': {
+      const [maxLtvBps, liquidationThresholdBps, interestRateBps] = data;
+      console.log(
+        `[Indexer] RiskParamsUpdated @ ledger ${ledger}: maxLtv=${maxLtvBps}, liqThreshold=${liquidationThresholdBps}, rate=${interestRateBps}`,
+      );
       break;
     }
   }

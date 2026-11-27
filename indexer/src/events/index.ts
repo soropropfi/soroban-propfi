@@ -23,6 +23,19 @@ export function registerContract(contractId: string, handlers: ContractHandlers)
   registry[contractId] = { ...registry[contractId], ...handlers };
 }
 
+export function isRegisteredContract(contractId: string): boolean {
+  return Boolean(registry[contractId]);
+}
+
+export function extractContractId(contractId: any): string | null {
+  if (!contractId) return null;
+  if (typeof contractId === 'string') return contractId;
+  if (typeof contractId.contractId === 'function') {
+    return contractId.contractId();
+  }
+  return null;
+}
+
 export async function processEvent(
   contractId: string,
   topics: xdr.ScVal[],
@@ -86,6 +99,8 @@ export function registerAllHandlers(contractIds: Record<string, string>): void {
       handleMortgageEvent('liquidity_deposited', data, topics, ledger),
     LiquidityWithdrawn: (data, topics, ledger) =>
       handleMortgageEvent('liquidity_withdrawn', data, topics, ledger),
+    RiskParamsUpdated: (data, topics, ledger) =>
+      handleMortgageEvent('risk_params_updated', data, topics, ledger),
   });
 
   registerContract(contractIds.complianceRegistry, {

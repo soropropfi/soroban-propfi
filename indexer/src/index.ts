@@ -1,8 +1,7 @@
 import { SorobanRpc } from '@stellar/stellar-sdk';
-import { Contract } from '@stellar/stellar-base';
 import { loadConfig } from './config';
 import { prisma, getLastLedger, updateLastLedger } from './db';
-import { registerAllHandlers, processEvent } from './events';
+import { registerAllHandlers, processEvent, extractContractId } from './events';
 
 const LOG_PREFIX = '[Indexer]';
 
@@ -51,22 +50,9 @@ async function pollLoop(config: ReturnType<typeof loadConfig>): Promise<void> {
 
       if (response.events.length > 0) {
         for (const event of response.events) {
-          let contractName: string;
-          if (event.contractId) {
-            const cid = event.contractId.contractId();
-            contractName = contractAddressToName[cid] ?? cid;
-          } else {
-            contractName = 'unknown';
-          }
-
-          if (contractAddressToName[contractName] || !event.contractId) {
-            const effectiveName = contractAddressToName[contractName] ?? contractName;
-            await processEvent(
-              effectiveName,
-              event.topic,
-              event.value,
-              event.ledger,
-            );
+          const cid = extractContractId(event.contractId);
+          if (cid && contractAddressToName[cid]) {
+            await processEvent(cid, event.topic, event.value, event.ledger);
           }
         }
 
