@@ -362,3 +362,46 @@ fn test_governance_lifecycle() {
     let executed_proposal = gov_client.get_proposal(&proposal_id);
     assert!(executed_proposal.executed);
 }
+
+#[test]
+fn test_mortgage_partial_repayment_and_reborrow() {
+    let env = create_env();
+    let admin = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let jurisdiction = symbol_short!("US");
+    let asset = Symbol::new(&env, "PROP_USD");
+
+    let prop_reg = deploy_property_registry(&env, &admin);
+    let oracle = deploy_oracle(&env, &admin, 86400);
+    let token = create_token(&env, &admin);
+
+    let prop_id = register_property(&env, &prop_reg, &borrower, 100_000, jurisdiction);
+    setup_oracle_with_price(&env, &oracle, &admin, &asset, 100_000, 100);
+
+    let pool = deploy_mortgage_pool(&env, &admin, &token, &prop_reg, &oracle);
+    let pool_client = MortgagePoolClient::new(&env, &pool);
+
+    mint_tokens(&env, &token, &admin, 200_000);
+    pool_client.deposit_liquidity(&admin, &100_000i128);
+
+    let loan_id = pool_client.open_loan(&borrower, &prop_id, &50_000i128);
+    assert_eq!(
+        pool_client.get_active_loan_for_property(&prop_id),
+        Some(loan_id)
+    );
+
+    env.ledger()
+        .set_timestamp(env.ledger().timestamp() + SECONDS_PER_YEAR);
+
+    // Partial repayment below accrued interest (2,500) preserves remaining 1,500 interest
+    pool_client.repay(&borrower, &loan_id, &1_000i128);
+    assert_eq!(pool_client.loan_health(&loan_id).ratio, 5150);
+
+    // Full payoff unlocks property for a new loan
+    mint_tokens(&env, &token, &borrower, 2_500);
+    pool_client.repay(&borrower, &loan_id, &51_500i128);
+    assert_eq!(pool_client.get_active_loan_for_property(&prop_id), None);
+
+    let second_loan_id = pool_client.open_loan(&borrower, &prop_id, &20_000i128);
+    assert_eq!(second_loan_id, 2);
+}
