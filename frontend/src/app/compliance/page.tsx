@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { useWallet } from "@/components/WalletConnect"
+import { getConfiguredPropFiSDK, createFreighterSigner } from "@/lib/propfi"
 
 type AttestationStatus = "none" | "pending" | "verified" | "expired"
 
@@ -15,23 +16,98 @@ export default function CompliancePage() {
   const [status, setStatus] = useState<AttestationStatus>("none")
   const [jurisdiction, setJurisdiction] = useState("US")
   const [proofHash, setProofHash] = useState("")
+  const [expiryTimestamp, setExpiryTimestamp] = useState<number | null>(null)
+  const [isLive, setIsLive] = useState(false)
+  const [feedback, setFeedback] = useState<string | null>(null)
   const [mounted, setMounted] = useState(false)
 
   useEffect(() => {
     setMounted(true)
   }, [])
 
+  useEffect(() => {
+    const sdk = getConfiguredPropFiSDK()
+    setIsLive(Boolean(sdk))
+    if (!sdk || !wallet.connected || !wallet.address) return
+
+    ;(async () => {
+      try {
+        const attestation = await sdk.complianceRegistry.getAttestation(wallet.address)
+        if (!attestation) {
+          setStatus("none")
+          return
+        }
+        setJurisdiction(attestation.jurisdiction)
+        setProofHash(attestation.proof_hash)
+        setExpiryTimestamp(attestation.expiry)
+        const nowSec = Math.floor(Date.now() / 1000)
+        if (!attestation.active) {
+          setStatus("none")
+        } else if (attestation.expiry <= nowSec) {
+          setStatus("expired")
+        } else {
+          const compliant = await sdk.complianceRegistry.isCompliant(
+            wallet.address,
+            attestation.jurisdiction
+          )
+          setStatus(compliant ? "verified" : "expired")
+        }
+      } catch (err) {
+        console.error("Failed to fetch attestation:", err)
+      }
+    })()
+  }, [wallet.connected, wallet.address])
+
   if (!mounted) return null
 
   const handleAttest = async () => {
     setStatus("pending")
-    await new Promise((r) => setTimeout(r, 1500))
-    setStatus("verified")
+    setFeedback(null)
+    const sdk = getConfiguredPropFiSDK()
+    if (!sdk) {
+      await new Promise((r) => setTimeout(r, 800))
+      setStatus("verified")
+      setFeedback("Preview mode: attestation simulated locally.")
+      return
+    }
+
+    try {
+      const signer = createFreighterSigner()
+      const hash = await sdk.complianceRegistry.attest(
+        wallet.address,
+        proofHash,
+        jurisdiction,
+        365,
+        signer
+      )
+      setStatus("verified")
+      setFeedback(`Attestation submitted! Tx: ${hash.slice(0, 12)}...`)
+    } catch (err) {
+      setStatus("none")
+      setFeedback(err instanceof Error ? err.message : "Attestation failed")
+    }
   }
 
   const handleRevoke = async () => {
-    setStatus("none")
-    setProofHash("")
+    setFeedback(null)
+    const sdk = getConfiguredPropFiSDK()
+    if (!sdk) {
+      setStatus("none")
+      setProofHash("")
+      setExpiryTimestamp(null)
+      return
+    }
+
+    try {
+      const signer = createFreighterSigner()
+      const hash = await sdk.complianceRegistry.revoke(wallet.address, signer)
+      setStatus("none")
+      setProofHash("")
+      setExpiryTimestamp(null)
+      setFeedback(`Attestation revoked! Tx: ${hash.slice(0, 12)}...`)
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Revocation failed")
+    }
   }
 
   const statusConfig: Record<AttestationStatus, { label: string; variant: "success" | "warning" | "secondary" | "destructive" }> = {
@@ -41,14 +117,27 @@ export default function CompliancePage() {
     expired: { label: "Expired", variant: "destructive" },
   }
 
+  const remainingDays = expiryTimestamp
+    ? Math.max(0, Math.ceil((expiryTimestamp - Math.floor(Date.now() / 1000)) / 86400))
+    : 365
+
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="text-3xl font-bold">Compliance</h1>
-        <p className="text-muted-foreground mt-1">
-          KYC attestation and compliance management
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Compliance</h1>
+          <p className="text-muted-foreground mt-1">
+            KYC attestation and compliance management
+          </p>
+        </div>
+        <Badge variant={isLive ? "success" : "secondary"}>
+          {isLive ? "Live Network" : "Preview Mode"}
+        </Badge>
       </div>
+
+      {feedback && (
+        <p className="text-sm text-muted-foreground">{feedback}</p>
+      )}
 
       {!wallet.connected ? (
         <Card>
@@ -70,7 +159,7 @@ export default function CompliancePage() {
                 </Badge>
                 {status === "verified" && (
                   <span className="text-sm text-muted-foreground">
-                    Expires in 365 days
+                    Expires in {remainingDays} days
                   </span>
                 )}
               </div>
