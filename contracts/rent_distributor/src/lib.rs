@@ -12,9 +12,12 @@ pub enum DataKey {
     Schedule(u64),               // prop_id -> u32 (days)
     RentToken(u64),              // prop_id -> Address
     FractionVault,
+    LastDistributed(u64), // prop_id -> u64 (timestamp)
+    TotalDeposited(u64),  // prop_id -> i128
 }
 
 const SCALING_FACTOR: i128 = 1_000_000_000_000; // 1e12
+const SECONDS_PER_DAY: u64 = 86_400;
 
 #[contract]
 pub struct RentDistributor;
@@ -35,6 +38,16 @@ impl RentDistributor {
         sender.require_auth();
         if amount <= 0 {
             panic!("amount must be positive");
+        }
+
+        if let Some(existing_token) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Address>(&DataKey::RentToken(prop_id))
+        {
+            if existing_token != token {
+                panic!("rent token mismatch");
+            }
         }
 
         let vault = env.current_contract_address();
@@ -83,18 +96,51 @@ impl RentDistributor {
             .instance()
             .set(&DataKey::RentToken(prop_id), &token);
 
+        let total_deposited: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalDeposited(prop_id))
+            .unwrap_or(0);
+        env.storage().instance().set(
+            &DataKey::TotalDeposited(prop_id),
+            &total_deposited.checked_add(amount).unwrap(),
+        );
+
         env.events().publish(
             (Symbol::new(&env, "RentDeposited"), prop_id),
             (sender, amount, token),
         );
     }
 
-    /// Triggers yield distribution for a property. Emits a YieldDistributed event.
+    /// Triggers yield distribution for a property, enforcing any configured schedule interval. Emits a YieldDistributed event.
     pub fn distribute(env: Env, prop_id: u64) {
-        env.events().publish(
-            (Symbol::new(&env, "YieldDistributed"), prop_id),
-            env.ledger().timestamp(),
-        );
+        let now = env.ledger().timestamp();
+        let interval_days: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::Schedule(prop_id))
+            .unwrap_or(0);
+
+        if interval_days > 0 {
+            let last: u64 = env
+                .storage()
+                .instance()
+                .get(&DataKey::LastDistributed(prop_id))
+                .unwrap_or(0);
+            if last > 0 {
+                let min_next = last + (interval_days as u64) * SECONDS_PER_DAY;
+                if now < min_next {
+                    panic!("distribution interval not elapsed");
+                }
+            }
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::LastDistributed(prop_id), &now);
+
+        env.events()
+            .publish((Symbol::new(&env, "YieldDistributed"), prop_id), now);
     }
 
     /// Claims all pending yield for an investor on a property. Transfers tokens to the investor.
@@ -162,9 +208,42 @@ impl RentDistributor {
         let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
         admin.require_auth();
 
+        if interval_days == 0 {
+            panic!("interval must be positive");
+        }
+
         env.storage()
             .instance()
             .set(&DataKey::Schedule(prop_id), &interval_days);
+    }
+
+    /// Returns the distribution interval in days for a property (0 if unset).
+    pub fn get_schedule(env: Env, prop_id: u64) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::Schedule(prop_id))
+            .unwrap_or(0)
+    }
+
+    /// Returns the rent token configured for a property, if any.
+    pub fn get_rent_token(env: Env, prop_id: u64) -> Option<Address> {
+        env.storage().instance().get(&DataKey::RentToken(prop_id))
+    }
+
+    /// Returns the cumulative rent deposited for a property.
+    pub fn get_total_deposited(env: Env, prop_id: u64) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalDeposited(prop_id))
+            .unwrap_or(0)
+    }
+
+    /// Returns the timestamp of the last distribution for a property (0 if never distributed).
+    pub fn get_last_distributed(env: Env, prop_id: u64) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::LastDistributed(prop_id))
+            .unwrap_or(0)
     }
 
     /// Sets the FractionVault contract address for balance queries. Admin-only.
@@ -243,7 +322,7 @@ mod test {
     use propfi_compliance_registry::{ComplianceRegistry, ComplianceRegistryClient};
     use propfi_fraction_vault::{FractionVault, FractionVaultClient};
     use propfi_property_registry::{PropertyRegistry, PropertyRegistryClient};
-    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::testutils::{Address as _, Ledger};
     use soroban_sdk::{symbol_short, BytesN, Env};
 
     fn setup() -> (
@@ -403,5 +482,84 @@ mod test {
 
         distributor.claim(&prop_id, &investor);
         assert_eq!(distributor.pending_yield(&investor, &prop_id), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "rent token mismatch")]
+    fn test_deposit_rent_token_mismatch_panics() {
+        let (env, admin, _owner, distributor, token, _vault_id) = setup();
+        let prop_id = 1u64;
+        let other_token = env
+            .register_stellar_asset_contract_v2(admin.clone())
+            .address();
+
+        let sac1 = soroban_sdk::token::StellarAssetClient::new(&env, &token);
+        sac1.mint(&admin, &10_000i128);
+        distributor.deposit_rent(&admin, &prop_id, &5_000i128, &token);
+
+        let sac2 = soroban_sdk::token::StellarAssetClient::new(&env, &other_token);
+        sac2.mint(&admin, &10_000i128);
+        distributor.deposit_rent(&admin, &prop_id, &5_000i128, &other_token);
+    }
+
+    #[test]
+    #[should_panic(expected = "distribution interval not elapsed")]
+    fn test_distribute_enforces_schedule_interval() {
+        let (env, _admin, _owner, distributor, _token, _vault_id) = setup();
+        let prop_id = 1u64;
+
+        distributor.set_schedule(&prop_id, &30u32);
+        env.ledger().set_timestamp(env.ledger().timestamp() + 100);
+        distributor.distribute(&prop_id);
+
+        // Immediate second distribute before 30 days elapse must panic
+        distributor.distribute(&prop_id);
+    }
+
+    #[test]
+    fn test_distribute_succeeds_after_schedule_interval() {
+        let (env, _admin, _owner, distributor, _token, _vault_id) = setup();
+        let prop_id = 1u64;
+
+        distributor.set_schedule(&prop_id, &30u32);
+        env.ledger().set_timestamp(1_000_000);
+        distributor.distribute(&prop_id);
+        assert_eq!(distributor.get_last_distributed(&prop_id), 1_000_000);
+
+        env.ledger().set_timestamp(1_000_000 + 30 * SECONDS_PER_DAY);
+        distributor.distribute(&prop_id);
+        assert_eq!(
+            distributor.get_last_distributed(&prop_id),
+            1_000_000 + 30 * SECONDS_PER_DAY
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "interval must be positive")]
+    fn test_zero_schedule_panics() {
+        let (_env, _admin, _owner, distributor, _token, _vault_id) = setup();
+        distributor.set_schedule(&1u64, &0u32);
+    }
+
+    #[test]
+    fn test_rent_distributor_views() {
+        let (env, admin, _owner, distributor, token, _vault_id) = setup();
+        let prop_id = 1u64;
+
+        assert_eq!(distributor.get_schedule(&prop_id), 0);
+        assert_eq!(distributor.get_rent_token(&prop_id), None);
+        assert_eq!(distributor.get_total_deposited(&prop_id), 0);
+        assert_eq!(distributor.get_last_distributed(&prop_id), 0);
+
+        distributor.set_schedule(&prop_id, &14u32);
+        assert_eq!(distributor.get_schedule(&prop_id), 14);
+
+        let sac = soroban_sdk::token::StellarAssetClient::new(&env, &token);
+        sac.mint(&admin, &15_000i128);
+        distributor.deposit_rent(&admin, &prop_id, &10_000i128, &token);
+        distributor.deposit_rent(&admin, &prop_id, &5_000i128, &token);
+
+        assert_eq!(distributor.get_rent_token(&prop_id), Some(token));
+        assert_eq!(distributor.get_total_deposited(&prop_id), 15_000);
     }
 }
