@@ -1,7 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { xdr } = require('@stellar/stellar-sdk');
 const {
   createPropFi,
+  SorobanClient,
   ComplianceRegistryClient,
   PropertyRegistryClient,
   FractionVaultClient,
@@ -122,4 +124,75 @@ test('GovernanceClient and RentDistributorClient view methods parse responses', 
   assert.equal(await rent.pendingYield(SAMPLE_USER, 1), 4200n);
   assert.equal(PropertyStatus.Active, 'Active');
   assert.equal(LoanStatus.Repaid, 'Repaid');
+});
+
+test('SorobanClient.simulateView constructs valid transaction with DUMMY_ADDRESS', async () => {
+  const client = new SorobanClient(
+    'https://soroban-testnet.stellar.org',
+    SAMPLE_CONTRACT_ID,
+    'Test SDF Network ; September 2015',
+  );
+  client.server.simulateTransaction = async (tx) => {
+    assert.ok(tx);
+    return {
+      result: {
+        retval: xdr.ScVal.scvU32(42),
+      },
+    };
+  };
+
+  const val = await client.simulateView('property_count', []);
+  assert.equal(val, 42);
+});
+
+test('MortgagePoolClient and RentDistributorClient expose new views and risk params', async () => {
+  const pool = new MortgagePoolClient(
+    'https://soroban-testnet.stellar.org',
+    SAMPLE_CONTRACT_ID,
+  );
+  pool.simulateView = async (method) => {
+    if (method === 'get_risk_params') return [6500, 7500, 600];
+    if (method === 'loan_count') return 7n;
+    if (method === 'get_active_loan_for_property') return 3n;
+    return null;
+  };
+  let capturedSetRisk = null;
+  pool.signAndSend = async (method, params) => {
+    capturedSetRisk = { method, params };
+    return 'risk_tx_hash';
+  };
+  const mockSigner = {
+    getPublicKey: async () => SAMPLE_USER,
+    signTransaction: async (tx) => tx,
+  };
+
+  assert.deepEqual(await pool.getRiskParams(), {
+    max_ltv_bps: 6500,
+    liquidation_threshold_bps: 7500,
+    interest_rate_bps: 600,
+  });
+  assert.equal(await pool.loanCount(), 7);
+  assert.equal(await pool.getActiveLoanForProperty(1), 3);
+
+  const txHash = await pool.setRiskParams(6500, 7500, 600, mockSigner);
+  assert.equal(txHash, 'risk_tx_hash');
+  assert.equal(capturedSetRisk.method, 'set_risk_params');
+  assert.equal(capturedSetRisk.params.length, 3);
+
+  const rent = new RentDistributorClient(
+    'https://soroban-testnet.stellar.org',
+    SAMPLE_CONTRACT_ID,
+  );
+  rent.simulateView = async (method) => {
+    if (method === 'get_schedule') return 30;
+    if (method === 'get_rent_token') return SAMPLE_CONTRACT_ID;
+    if (method === 'get_total_deposited') return 250000n;
+    if (method === 'get_last_distributed') return 1700000000n;
+    return null;
+  };
+
+  assert.equal(await rent.getSchedule(1), 30);
+  assert.equal(await rent.getRentToken(1), SAMPLE_CONTRACT_ID);
+  assert.equal(await rent.getTotalDeposited(1), 250000n);
+  assert.equal(await rent.getLastDistributed(1), 1700000000);
 });

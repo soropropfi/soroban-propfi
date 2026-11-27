@@ -102,3 +102,9 @@ export interface TxOptions {
   fee?: number;
   timeoutInSeconds?: number;
 }
+
+export interface RiskParams {
+  max_ltv_bps: number;
+  liquidation_threshold_bps: number;
+  interest_rate_bps: number;
+}

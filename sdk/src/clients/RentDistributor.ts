@@ -90,4 +90,32 @@ export class RentDistributorClient extends SorobanClient {
       options,
     );
   }
+
+  async getSchedule(propId: number): Promise<number> {
+    const result = await this.simulateView('get_schedule', [
+      nativeToScVal(propId, { type: 'u64' }),
+    ]);
+    return Number(result);
+  }
+
+  async getRentToken(propId: number): Promise<string | null> {
+    const result = await this.simulateView('get_rent_token', [
+      nativeToScVal(propId, { type: 'u64' }),
+    ]);
+    return result === null || result === undefined ? null : String(result);
+  }
+
+  async getTotalDeposited(propId: number): Promise<bigint> {
+    const result = await this.simulateView('get_total_deposited', [
+      nativeToScVal(propId, { type: 'u64' }),
+    ]);
+    return BigInt(result as number | bigint);
+  }
+
+  async getLastDistributed(propId: number): Promise<number> {
+    const result = await this.simulateView('get_last_distributed', [
+      nativeToScVal(propId, { type: 'u64' }),
+    ]);
+    return Number(result);
+  }
 }

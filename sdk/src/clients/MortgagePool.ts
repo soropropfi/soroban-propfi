@@ -1,6 +1,6 @@
 import { nativeToScVal } from '@stellar/stellar-sdk';
 import { SorobanClient, type SorobanSigner } from './base';
-import type { HealthFactor, LoanData, TxOptions } from '../types';
+import type { HealthFactor, LoanData, RiskParams, TxOptions } from '../types';
 
 export class MortgagePoolClient extends SorobanClient {
   constructor(rpcUrl: string, contractId: string, networkPassphrase?: string) {
@@ -141,5 +141,46 @@ export class MortgagePoolClient extends SorobanClient {
   async getTotalLiquidity(): Promise<bigint> {
     const result = await this.simulateView('get_total_liquidity', []);
     return BigInt(result as number);
+  }
+
+  async setRiskParams(
+    maxLtvBps: number,
+    liquidationThresholdBps: number,
+    interestRateBps: number,
+    signer: SorobanSigner,
+    options?: TxOptions,
+  ): Promise<string> {
+    return this.signAndSend(
+      'set_risk_params',
+      [
+        nativeToScVal(maxLtvBps, { type: 'u32' }),
+        nativeToScVal(liquidationThresholdBps, { type: 'u32' }),
+        nativeToScVal(interestRateBps, { type: 'u32' }),
+      ],
+      signer,
+      options,
+    );
+  }
+
+  async getRiskParams(): Promise<RiskParams> {
+    const result = await this.simulateView('get_risk_params', []);
+    const tuple = result as Array<number | bigint>;
+    return {
+      max_ltv_bps: Number(tuple[0]),
+      liquidation_threshold_bps: Number(tuple[1]),
+      interest_rate_bps: Number(tuple[2]),
+    };
+  }
+
+  async loanCount(): Promise<number> {
+    const result = await this.simulateView('loan_count', []);
+    return Number(result);
+  }
+
+  async getActiveLoanForProperty(propId: number): Promise<number | null> {
+    const result = await this.simulateView('get_active_loan_for_property', [
+      nativeToScVal(propId, { type: 'u64' }),
+    ]);
+    return result === null || result === undefined ? null : Number(result);
   }
 }

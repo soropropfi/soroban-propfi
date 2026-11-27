@@ -40,7 +40,7 @@ export class SorobanClient {
   protected server: SorobanRpc.Server;
   protected contract: Contract;
   protected networkPassphrase: string;
-  private static readonly DUMMY_ADDRESS = 'GBZC6Y2Y7Q3ZQ2Y4QZJ2XZ3Z5YXZ6Z7Z2Y4QZJ2XZ3Z5YXZ6Z7Z2Y4';
+  private static readonly DUMMY_ADDRESS = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
 
   constructor(rpcUrl: string, contractId: string, networkPassphrase?: string) {
     this.server = new SorobanRpc.Server(rpcUrl);
